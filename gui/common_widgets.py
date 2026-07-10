@@ -35,6 +35,8 @@ class ImageViewer(ttk.Frame):
 
     def __init__(self, master):
         super().__init__(master)
+        self._image = None
+        self._last_render_size = None
         self.label = tk.Label(
             self,
             anchor="center",
@@ -49,20 +51,39 @@ class ImageViewer(ttk.Frame):
         self.label.configure(highlightbackground=PALETTE["border"])
         self.label.pack(fill="both", expand=True)
         self._photo = None
+        self.bind("<Configure>", self._on_configure)
+        self.label.bind("<Configure>", self._on_configure, add="+")
 
-    def set_image(self, image):
-        """Render an OpenCV image."""
-        if image is None:
+    def _render_current_image(self):
+        if self._image is None:
             self.label.configure(image="", text="Chua co anh hien thi")
             self._photo = None
+            self._last_render_size = None
             return
         width = max(480, self.winfo_width() - 12)
         height = max(320, self.winfo_height() - 12)
-        display = resize_for_display(image, max_width=width, max_height=height)
+        target_size = (width, height)
+        display = resize_for_display(self._image, max_width=width, max_height=height)
         rgb = cv_bgr_to_rgb(display)
         pil_image = Image.fromarray(rgb)
         self._photo = ImageTk.PhotoImage(pil_image)
         self.label.configure(image=self._photo, text="")
+        self._last_render_size = target_size
+
+    def _on_configure(self, _event=None):
+        if self._image is None:
+            return
+        width = max(480, self.winfo_width() - 12)
+        height = max(320, self.winfo_height() - 12)
+        target_size = (width, height)
+        if target_size == self._last_render_size:
+            return
+        self._render_current_image()
+
+    def set_image(self, image):
+        """Render an OpenCV image."""
+        self._image = image
+        self._render_current_image()
 
 
 class LogPanel(ttk.Frame):

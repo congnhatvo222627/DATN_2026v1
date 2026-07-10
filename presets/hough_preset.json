@@ -23,7 +23,7 @@
   },
   "filter": {
     "use_radius_consensus": true,
-    "radius_consensus_tol": 24,
+    "radius_consensus_tol": 30,
     "force_common_radius": true
   }
 }

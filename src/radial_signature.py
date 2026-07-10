@@ -377,3 +377,33 @@ def plot_signature_image(signature_raw, signature_norm=None):
     plt.close(figure)
     image_bytes = np.frombuffer(buffer.getvalue(), dtype=np.uint8)
     return cv2.imdecode(image_bytes, cv2.IMREAD_COLOR)
+
+
+def plot_radius_alpha_image(signature_raw, hough_radius=None):
+    """Render the raw radial profile as radius over alpha angle."""
+    signature_raw = np.asarray(signature_raw, dtype=np.float32)
+    if signature_raw.size == 0:
+        return None
+    alpha_deg = np.linspace(0.0, 360.0, num=signature_raw.size, endpoint=False, dtype=np.float32)
+    figure, axis = plt.subplots(1, 1, figsize=(8, 2.8), dpi=120)
+    axis.plot(alpha_deg, signature_raw, color="#2563eb", linewidth=1.9, label="Ban kinh radial")
+    if hough_radius is not None and float(hough_radius) > 0:
+        axis.axhline(
+            float(hough_radius),
+            color="#f59e0b",
+            linewidth=1.5,
+            linestyle="--",
+            label="Ban kinh Hough",
+        )
+    axis.set_title("Do thi ban kinh theo goc alpha")
+    axis.set_xlabel("Goc alpha (deg)")
+    axis.set_ylabel("Ban kinh rho (px)")
+    axis.set_xlim(0.0, 360.0)
+    axis.grid(True, alpha=0.25)
+    axis.legend(loc="upper right", fontsize=8)
+    figure.tight_layout()
+    buffer = io.BytesIO()
+    figure.savefig(buffer, format="png")
+    plt.close(figure)
+    image_bytes = np.frombuffer(buffer.getvalue(), dtype=np.uint8)
+    return cv2.imdecode(image_bytes, cv2.IMREAD_COLOR)

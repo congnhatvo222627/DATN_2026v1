@@ -16,10 +16,11 @@ import numpy as np
 from src.config import (
     DEFAULT_ROI_PARAMS,
     INPUT_DIR,
+    OUTPUT_DIR,
     ROI_PRESET_PATH,
     TEMPLATE_DATA_PATH,
 )
-from src.io_utils import read_image
+from src.io_utils import read_image, write_image
 from src.pipeline_runner import run_step_matching
 from src.preset_store import load_preset, load_radial_signature_preset
 from src.roi_extractor import build_roi_item_from_image
@@ -27,41 +28,117 @@ from src.template_builder import load_template_bundle
 from src.visualization import make_pair_view, normalize_display_angle_deg
 
 from .common_widgets import ImageViewer, ResultTable, StepPanelBase
-from .preset_dialogs import ask_load_json_path
+from .preset_dialogs import ask_load_json_path, ask_save_image_path
 
 
-def _match_figure(mse_curve, template_norm, current_norm, coarse_angle_deg, refined_angle_deg):
-    """Render the angle-error curve and the Ref-vs-current signature overlay."""
+def _match_figure(
+    mse_curve,
+    template_raw,
+    current_raw,
+    hough_radius,
+    refined_angle_deg,
+    min_error,
+):
+    """Render the styled MSE plot for tab 5."""
     curve = np.asarray(mse_curve, dtype=float)
-    n = len(curve)
-    idx = np.arange(n)
-    signed = np.where(idx <= n // 2, idx, idx - n).astype(float)
-    order = np.argsort(signed)
-    coarse_display = normalize_display_angle_deg(coarse_angle_deg)
-    refined_display = normalize_display_angle_deg(refined_angle_deg)
+    template_raw = np.asarray(template_raw, dtype=float)
+    current_raw = np.asarray(current_raw, dtype=float)
+    alpha_deg = np.linspace(0.0, 360.0, num=len(template_raw), endpoint=False)
+    shift_deg = np.linspace(0.0, 360.0, num=len(curve), endpoint=False)
+    theta = float(refined_angle_deg) % 360.0
 
-    figure, axes = plt.subplots(2, 1, figsize=(7.6, 5.2), dpi=120)
-    axes[0].plot(signed[order], curve[order], color="#0ea5e9", linewidth=1.6)
-    axes[0].axvline(float(signed[int(np.argmin(curve))]), color="#64748b", linewidth=1.0)
-    axes[0].set_title(
-        "Do thi sai so binh phuong theo goc (tho {:.2f} deg -> tinh {:.2f} deg)".format(
-            coarse_display,
-            refined_display,
-        )
+    figure, axes = plt.subplots(
+        2,
+        1,
+        figsize=(9.8, 7.2),
+        dpi=140,
+        gridspec_kw={"height_ratios": [1.18, 0.92]},
     )
-    axes[0].set_xlabel("Goc lech (deg)")
-    axes[0].set_ylabel("Sai so")
-    axes[0].grid(True, alpha=0.25)
 
-    axes[1].plot(template_norm, color="#0ea5e9", linewidth=1.4, label="Ref (mau)")
-    axes[1].plot(current_norm, color="#22c55e", linewidth=1.4, label="Anh hien tai")
-    axes[1].set_title("So khop Radial Signature")
-    axes[1].set_xlabel("Goc quet 0 -> 360 deg")
-    axes[1].set_ylabel("Gia tri signature")
-    axes[1].legend(loc="upper right", fontsize=8)
-    axes[1].grid(True, alpha=0.25)
+    axes[0].plot(
+        alpha_deg,
+        template_raw,
+        color="#1d4ed8",
+        linewidth=2.1,
+        label=r"$R_{ref}(\alpha)$",
+        zorder=3,
+    )
+    axes[0].plot(
+        alpha_deg,
+        current_raw,
+        color="#ff1f1f",
+        linewidth=1.7,
+        alpha=0.95,
+        label=r"$R_{cur}(\alpha)$",
+        zorder=2,
+    )
+    if hough_radius is not None and float(hough_radius) > 0:
+        axes[0].axhline(
+            float(hough_radius),
+            color="#f59e0b",
+            linewidth=1.4,
+            linestyle="--",
+            label="Bán kính Hough",
+            zorder=1,
+        )
+    axes[0].legend(loc="upper right", fontsize=8.5, frameon=False, ncol=1)
+    axes[0].set_title("Bán kính $R$ theo góc $\\alpha$", fontsize=14, fontweight="bold", pad=12)
+    axes[0].set_ylabel("Bán kính $R$ (pixel)", fontsize=11)
+    axes[0].set_xlabel("Góc $\\alpha$ (°)", fontsize=11)
+    axes[0].set_xlim(-10, 370)
+    axes[0].grid(True, color="#cbd5e1", linestyle="--", linewidth=0.7, alpha=0.7)
 
-    figure.tight_layout()
+    axes[1].plot(shift_deg, curve, color="#111111", linewidth=1.25)
+    ymin = float(min_error)
+    curve_max = float(curve.max())
+    curve_span = max(curve_max - ymin, 1e-6)
+    y_top = max(curve_max + curve_span * 0.12, ymin + 0.012)
+    arrow_len = min(max(curve_span * 0.42, 0.007), max(y_top - ymin - 0.003, 0.004))
+    arrow_top_y = ymin + arrow_len
+    text_y = min(arrow_top_y + max(curve_span * 0.05, 0.0025), y_top - 0.0015)
+    axes[1].scatter([theta], [ymin], color="#ff1f1f", s=28, zorder=3)
+    axes[1].annotate(
+        "",
+        xy=(theta, ymin),
+        xytext=(theta, arrow_top_y),
+        annotation_clip=True,
+        arrowprops=dict(arrowstyle="-|>", color="#ff1f1f", lw=1.0, shrinkA=0, shrinkB=4),
+    )
+    axes[1].text(
+        theta,
+        text_y,
+        r"$E_{min} = E(\theta)$",
+        color="#ff1f1f",
+        fontsize=11,
+        ha="center",
+        va="bottom",
+        clip_on=True,
+    )
+    axes[1].text(
+        theta,
+        -0.11,
+        r"$\theta$",
+        color="#ff1f1f",
+        ha="center",
+        va="top",
+        fontsize=12,
+        transform=axes[1].get_xaxis_transform(),
+        clip_on=False,
+    )
+    axes[1].set_title("Đồ thị sai số $E(\\Delta\\theta)$ theo góc dịch", fontsize=14, fontweight="bold", pad=12)
+    axes[1].set_ylabel(r"$E(\Delta\theta)$", fontsize=11)
+    axes[1].set_xlabel("Góc dịch $\\Delta\\theta$ (°)", fontsize=11)
+    axes[1].set_xlim(-10, 370)
+    axes[1].set_ylim(bottom=0.0, top=y_top)
+    axes[1].grid(True, color="#cbd5e1", linestyle="--", linewidth=0.7, alpha=0.7)
+
+    for axis in axes:
+        axis.tick_params(labelsize=10)
+        for spine in axis.spines.values():
+            spine.set_linewidth(0.8)
+            spine.set_color("#374151")
+
+    figure.subplots_adjust(left=0.10, right=0.985, top=0.94, bottom=0.11, hspace=0.40)
     buffer = io.BytesIO()
     figure.savefig(buffer, format="png")
     plt.close(figure)
@@ -76,6 +153,9 @@ class MatchingStepPanel(StepPanelBase):
         self.template_data = None
         self.template_roi_image = None
         self._result_rows = {}
+        self.plot_image = None
+        self._plot_zoom_window = None
+        self._plot_zoom_viewer = None
 
         self.roi_path_var = tk.StringVar()
         self.roi_id_var = tk.StringVar()
@@ -83,11 +163,17 @@ class MatchingStepPanel(StepPanelBase):
         self.roi_combo = ttk.Combobox(self.toolbar, textvariable=self.roi_id_var, state="readonly", width=8)
         self.roi_combo.pack(side="left", padx=(2, 8))
         ttk.Label(self.toolbar, text="hoac file").pack(side="left")
-        ttk.Entry(self.toolbar, textvariable=self.roi_path_var, width=24).pack(side="left", padx=6, fill="x", expand=True)
+        ttk.Entry(self.toolbar, textvariable=self.roi_path_var, width=24).pack(
+            side="left", padx=6, fill="x", expand=True
+        )
         ttk.Button(self.toolbar, text="Chon ROI", command=self.choose_roi).pack(side="left", padx=3)
         ttk.Button(self.toolbar, text="Load Template", command=self.load_template).pack(side="left", padx=3)
-        ttk.Button(self.toolbar, text="Load Template File...", command=self.load_template_file).pack(side="left", padx=3)
-        ttk.Button(self.toolbar, text="▶ Run", command=self.run_step, style="Accent.TButton").pack(side="left", padx=3)
+        ttk.Button(self.toolbar, text="Load Template File...", command=self.load_template_file).pack(
+            side="left", padx=3
+        )
+        ttk.Button(self.toolbar, text="Run", command=self.run_step, style="Accent.TButton").pack(
+            side="left", padx=3
+        )
 
         self._build_plot_area()
         self._build_right_table()
@@ -96,12 +182,17 @@ class MatchingStepPanel(StepPanelBase):
 
     def _build_plot_area(self):
         """Khung do thi so khop nam o trai-duoi (cho bang ket qua cu)."""
-        host = ttk.Frame(self.left_panel, height=360)
+        host = ttk.Frame(self.left_panel, height=460)
         host.pack(side="bottom", fill="x", pady=(6, 0))
         host.pack_propagate(False)
-        ttk.Label(host, text="Do thi so khop").pack(anchor="w")
+        header = ttk.Frame(host)
+        header.pack(fill="x")
+        ttk.Label(header, text="Đồ thị so khớp").pack(side="left", anchor="w")
+        ttk.Button(header, text="Phóng to", command=self.open_plot_zoom).pack(side="right", padx=(6, 0))
+        ttk.Button(header, text="Tải hình ảnh...", command=self.save_plot_image).pack(side="right")
         self.plot_viewer = ImageViewer(host)
         self.plot_viewer.pack(fill="both", expand=True)
+        self.plot_viewer.label.bind("<Double-Button-1>", lambda _event: self.open_plot_zoom())
 
     def _build_right_table(self):
         """Bang ket qua tich luy thay cho Log o cot phai."""
@@ -212,7 +303,9 @@ class MatchingStepPanel(StepPanelBase):
         raise ValueError("Hay chon stator ID (chay buoc 2 truoc) hoac chon file ROI test.")
 
     def _template_image(self):
-        return self.template_roi_image if self.template_roi_image is not None else self.app.shared.get("template_roi_image")
+        return self.template_roi_image if self.template_roi_image is not None else self.app.shared.get(
+            "template_roi_image"
+        )
 
     @staticmethod
     def _roi_center(roi_item):
@@ -261,6 +354,55 @@ class MatchingStepPanel(StepPanelBase):
         }
         self._rebuild_table()
 
+    def _plot_default_name(self):
+        roi_id = self.roi_id_var.get().strip() or "manual"
+        return "match_mse_plot_roi_{}.png".format(roi_id)
+
+    def save_plot_image(self):
+        if self.plot_image is None:
+            messagebox.showwarning("Tải hình ảnh", "Chưa có đồ thị để lưu. Hãy run tab 5 trước.")
+            return
+        target_path = ask_save_image_path(
+            initialdir=OUTPUT_DIR,
+            initialfile=self._plot_default_name(),
+            title="Lưu đồ thị Match MSE",
+        )
+        if not target_path:
+            return
+        write_image(target_path, self.plot_image)
+        messagebox.showinfo("Tải hình ảnh", "Đã lưu đồ thị tại:\n{}".format(target_path))
+
+    def open_plot_zoom(self):
+        if self.plot_image is None:
+            messagebox.showwarning("Phóng to", "Chưa có đồ thị để phóng to. Hãy run tab 5 trước.")
+            return
+        if self._plot_zoom_window is None or not self._plot_zoom_window.winfo_exists():
+            zoom = tk.Toplevel(self)
+            zoom.title("Đồ thị Match MSE")
+            zoom.geometry("1380x860")
+            zoom.minsize(980, 620)
+            host = ttk.Frame(zoom, padding=8)
+            host.pack(fill="both", expand=True)
+            actions = ttk.Frame(host)
+            actions.pack(fill="x", pady=(0, 6))
+            ttk.Label(actions, text="Đồ thị phóng to").pack(side="left")
+            ttk.Button(actions, text="Tải hình ảnh...", command=self.save_plot_image).pack(side="right")
+            viewer = ImageViewer(host)
+            viewer.pack(fill="both", expand=True)
+            self._plot_zoom_window = zoom
+            self._plot_zoom_viewer = viewer
+            zoom.protocol("WM_DELETE_WINDOW", self._close_plot_zoom)
+        self._plot_zoom_viewer.set_image(self.plot_image)
+        self._plot_zoom_window.deiconify()
+        self._plot_zoom_window.lift()
+        self._plot_zoom_window.focus_force()
+
+    def _close_plot_zoom(self):
+        if self._plot_zoom_window is not None and self._plot_zoom_window.winfo_exists():
+            self._plot_zoom_window.destroy()
+        self._plot_zoom_window = None
+        self._plot_zoom_viewer = None
+
     def run_step(self):
         self.refresh_ids()
         if self.template_data is None:
@@ -270,7 +412,7 @@ class MatchingStepPanel(StepPanelBase):
                 template_data, template_roi_image, _roi_path = load_template_bundle(TEMPLATE_DATA_PATH)
                 self._apply_loaded_template(template_data, template_roi_image)
             except Exception:
-                messagebox.showwarning("Template", "Chua co template. Hay tao o tab 5 hoac Load Template.")
+                messagebox.showwarning("Template", "Chua co template. Hay tao o tab 4 hoac Load Template.")
                 return
         try:
             roi_item = self._resolve_roi_item()
@@ -285,7 +427,15 @@ class MatchingStepPanel(StepPanelBase):
         if roi_logs:
             result["logs"] = list(roi_logs) + list(result.get("logs", []))
         if not result["success"]:
+            self.plot_image = None
             self.set_result(result)
+            self.plot_viewer.set_image(None)
+            if (
+                self._plot_zoom_viewer is not None
+                and self._plot_zoom_window is not None
+                and self._plot_zoom_window.winfo_exists()
+            ):
+                self._plot_zoom_viewer.set_image(None)
             messagebox.showwarning("Matching", "\n".join(result.get("logs", ["Matching that bai."])))
             return
 
@@ -299,10 +449,11 @@ class MatchingStepPanel(StepPanelBase):
         )
         figure = _match_figure(
             match_data["mse_curve"],
-            self.template_data.get("signature_norm", []),
-            match_data["signature_norm"],
-            float(match_data["coarse_angle_deg"]),
+            self.template_data.get("signature_raw", []),
+            match_data["signature_raw"],
+            float(roi_item.get("radius_full", roi_item.get("radius", 0.0))),
             float(match_data["refined_angle_deg"]),
+            float(match_data["min_error"]),
         )
         display = {
             "ket_qua": pair_view,
@@ -314,5 +465,12 @@ class MatchingStepPanel(StepPanelBase):
                 display[key] = image
         result["images"] = display
         self.set_result(result)
+        self.plot_image = figure
         self.plot_viewer.set_image(figure)
+        if (
+            self._plot_zoom_viewer is not None
+            and self._plot_zoom_window is not None
+            and self._plot_zoom_window.winfo_exists()
+        ):
+            self._plot_zoom_viewer.set_image(figure)
         self._record_result(roi_item, match_data)

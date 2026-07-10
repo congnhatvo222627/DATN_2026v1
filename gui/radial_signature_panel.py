@@ -42,6 +42,7 @@ TAB_EDGE_PATHS = [spec["path"] for spec in TAB_EDGE_FIELD_SPECS]
 RADIAL_PATHS = [spec["path"] for spec in RADIAL_FIELD_SPECS]
 DEBUG_IMAGE_PRIORITY = [
     (("radial_rays",), "8. Tia radial tren ROI"),
+    (("radius_alpha_plot",), "7b. Do thi ban kinh theo goc alpha"),
     (("radial_source_raw", "radial_source"), "7. Anh nguon dua vao radial"),
     (("tab_edges_clean_raw", "tab_edges_clean"), "6. Edge sau loc"),
     (("debug_overlay",), "5. Overlay giai thich vung loc"),

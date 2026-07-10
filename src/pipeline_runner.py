@@ -1,5 +1,6 @@
 """Orchestrate individual steps and the full pipeline."""
 
+from concurrent.futures import ThreadPoolExecutor
 import time
 from pathlib import Path
 
@@ -7,7 +8,12 @@ from .angle_matcher import match_by_mse
 from .config import OUTPUT_DIR
 from .hough_detector import run_hough_step
 from .io_utils import read_image, write_image
-from .radial_signature import build_radial_debug_views, build_radial_signature, plot_signature_image
+from .radial_signature import (
+    build_radial_debug_views,
+    build_radial_signature,
+    plot_radius_alpha_image,
+    plot_signature_image,
+)
 from .roi_extractor import run_roi_crop_step, run_roi_refine_step, run_roi_step
 from .tab_edge_filter import filter_tab_edges
 from .template_builder import run_template_step
@@ -111,6 +117,10 @@ def run_step_radial(roi_item, tab_edges_clean, radial_params):
             **tab_images,
             "radius_band": radial_result["data"]["radius_band"],
             **radial_debug_views,
+            "radius_alpha_plot": plot_radius_alpha_image(
+                radial_result["data"]["signature_raw"],
+                hough_radius=roi_item["radius"],
+            ),
             "signature_plot": plot_signature_image(
                 radial_result["data"]["signature_raw"],
                 radial_result["data"]["signature_norm"],
@@ -204,7 +214,29 @@ def _match_roi_for_pipeline(roi_item, template_norm, tab_edge_params, radial_par
     }
 
 
-def run_full_pipeline(image_path, hough_params, roi_params, tab_edge_params, radial_params, template_data, save_debug=False):
+def _build_pipeline_row(roi_item, match_result):
+    """Normalize one per-ROI result into the final tray row format."""
+    return {
+        "id": roi_item["id"],
+        "center_x": float(roi_item.get("center_x", roi_item["circle"]["x"])),
+        "center_y": float(roi_item.get("center_y", roi_item["circle"]["y"])),
+        "radius": float(roi_item.get("radius_full", roi_item["radius"])),
+        "angle_deg": float(match_result.get("angle_deg", 0.0)),
+        "min_error": float(match_result.get("min_error", 0.0)),
+        "status": "ok" if match_result["success"] else "fail",
+    }
+
+
+def run_full_pipeline(
+    image_path,
+    hough_params,
+    roi_params,
+    tab_edge_params,
+    radial_params,
+    template_data,
+    save_debug=False,
+    parallel_roi=False,
+):
     """Run the whole tray pipeline (steps 1-6) on one tray image.
 
     Toi uu toc do: coarse Hough (fast mode neu bat o preset) -> cat ROI tu anh goc ->
@@ -241,20 +273,33 @@ def run_full_pipeline(image_path, hough_params, roi_params, tab_edge_params, rad
     results = []
     roi_debug = {}
     tab_debug = {}
-    for roi_item in roi_result["data"]["effective_rois"]:
-        match_result = _match_roi_for_pipeline(roi_item, template_norm, tab_edge_params, radial_params, invert_angle)
-        status = "ok" if match_result["success"] else "fail"
-        results.append(
-            {
-                "id": roi_item["id"],
-                "center_x": float(roi_item.get("center_x", roi_item["circle"]["x"])),
-                "center_y": float(roi_item.get("center_y", roi_item["circle"]["y"])),
-                "radius": float(roi_item.get("radius_full", roi_item["radius"])),
-                "angle_deg": float(match_result.get("angle_deg", 0.0)),
-                "min_error": float(match_result.get("min_error", 0.0)),
-                "status": status,
-            }
-        )
+    effective_rois = roi_result["data"]["effective_rois"]
+
+    if parallel_roi and len(effective_rois) > 1:
+        max_workers = min(len(effective_rois), 12)
+        with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="roi-match") as executor:
+            match_results = list(
+                executor.map(
+                    lambda roi_item: _match_roi_for_pipeline(
+                        roi_item,
+                        template_norm,
+                        tab_edge_params,
+                        radial_params,
+                        invert_angle,
+                    ),
+                    effective_rois,
+                )
+            )
+        logs.append("Per-ROI matching: song song {} worker".format(max_workers))
+    else:
+        match_results = [
+            _match_roi_for_pipeline(roi_item, template_norm, tab_edge_params, radial_params, invert_angle)
+            for roi_item in effective_rois
+        ]
+        logs.append("Per-ROI matching: tuan tu")
+
+    for roi_item, match_result in zip(effective_rois, match_results):
+        results.append(_build_pipeline_row(roi_item, match_result))
         roi_debug["roi_{:02d}".format(roi_item["id"])] = roi_item["roi"]
         if match_result.get("tab_edges_clean") is not None:
             tab_debug["tab_edges_{:02d}".format(roi_item["id"])] = match_result["tab_edges_clean"]
